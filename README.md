@@ -6,7 +6,7 @@ Connect your own OpenSubsonic or Subsonic server to browse its library and play
 music. [MusicX](https://github.com/popomore/MusicX) also supports this plugin;
 see [host support](#host-support) for requirements and verification status.
 
-The plugin version is **1.0.0**. Requests use the Subsonic API **1.14.0** baseline;
+The plugin version is **1.0.1**. Requests use the Subsonic API **1.14.0** baseline;
 API-key authentication and song lyrics use negotiated OpenSubsonic v1 extensions.
 
 ## Install in MyGo Music
@@ -110,6 +110,10 @@ storage protections depend on the host.
   requires the host support described above.
 - Item IDs bound to the full server base URL. Switching servers or base paths
   rejects old items before network I/O, even when server-local IDs collide.
+- Scoped IDs fit the host's 512-byte UTF-8 limit. Catalog lists omit items whose
+  IDs cannot fit; unusable related artist/album links retain display names.
+  Playlist and starred-song imports reject unrepresentable songs to avoid
+  saving an incomplete copy.
 
 One installation represents one server/account. Add items again after switching
 servers. Server-side playlist editing, favorite writes, scrobbling, device

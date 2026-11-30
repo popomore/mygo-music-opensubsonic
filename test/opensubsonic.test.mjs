@@ -71,19 +71,19 @@ test('standalone source against the Subsonic HTTP protocol', async t => {
           const [field, item] = q.get('songCount') !== '0' ? ['song', song]
             : q.get('albumCount') !== '0' ? ['album', album] : ['artist', artist];
           assert.equal(q.get(`${field}Count`), '51');
-          send({ searchResult3: { [field]: many(item).slice(Number(q.get(`${field}Offset`)), Number(q.get(`${field}Offset`)) + 51) } });
+          send({ searchResult3: { [field]: (state[field] ?? many(item)).slice(Number(q.get(`${field}Offset`)), Number(q.get(`${field}Offset`)) + 51) } });
           break;
         }
-        case 'getAlbum': assert.equal(q.get('id'), album.id); send({ album }); break;
-        case 'getArtist': assert.equal(q.get('id'), artist.id); send({ artist }); break;
-        case 'getPlaylists': send({ playlists: { playlist: [playlist] } }); break;
+        case 'getAlbum': assert.equal(q.get('id'), album.id); send({ album: state.album ?? album }); break;
+        case 'getArtist': assert.equal(q.get('id'), artist.id); send({ artist: state.artist ?? artist }); break;
+        case 'getPlaylists': send({ playlists: { playlist: state.playlists ?? [playlist] } }); break;
         case 'getPlaylist': assert.equal(q.get('id'), playlist.id); send({ playlist: state.playlist }); break;
-        case 'getStarred2': send({ starred2: { song: many(song) } }); break;
-        case 'getArtists': send({ artists: { index: [{ name: 'F', artist: many(artist) }] } }); break;
+        case 'getStarred2': send({ starred2: { song: state.liked ?? many(song) } }); break;
+        case 'getArtists': send({ artists: { index: [{ name: 'F', artist: state.artist ?? many(artist) }] } }); break;
         case 'getAlbumList2':
           assert.ok(['newest', 'alphabeticalByName'].includes(q.get('type')));
           assert.equal(q.get('size'), '51');
-          send({ albumList2: { album: many(album).slice(Number(q.get('offset')), Number(q.get('offset')) + 51) } }); break;
+          send({ albumList2: { album: (state.albumList ?? many(album)).slice(Number(q.get('offset')), Number(q.get('offset')) + 51) } }); break;
         case 'getSong': assert.equal(q.get('id'), song.id); send({ song }); break;
         case 'getLyricsBySongId': assert.equal(q.get('id'), song.id); send({ lyricsList: { structuredLyrics: [state.lyrics] } }); break;
         case 'getLyrics':
@@ -161,6 +161,51 @@ test('standalone source against the Subsonic HTTP protocol', async t => {
     for (const count of [undefined, null, -1, 0.5, 2, 10001]) {
       state.playlist = { ...playlist, songCount: count };
       await assert.rejects(source.playlist({ id: id(playlist.id) }), /playlist is incomplete/);
+    }
+  });
+  await t.test('catalogs skip unrepresentable IDs, preserve byte boundaries and keep raw page offsets', async () => {
+    reset();
+    const budget = 512 - Buffer.byteLength(id(''));
+    const boundary = 'x'.repeat(budget);
+    const oversized = ['x'.repeat(budget + 1), '曲'.repeat(Math.floor(budget / 3) + 1), '"'.repeat(budget), 'x'.repeat(513), ''];
+    assert.equal(Buffer.byteLength(id(boundary)), 512);
+    for (const [kind, field, item] of [['tracks', 'song', song], ['albums', 'album', album], ['artists', 'artist', artist]]) {
+      state[field] = [...oversized.map(value => ({ ...item, id: value })), { ...item, id: boundary }, item];
+      const result = await source.search({ query: 'fixture', kind });
+      assert.deepEqual(result[kind].map(row => row.id), [id(boundary), id(item.id)]);
+      assert.ok(result[kind].every(row => Buffer.byteLength(row.id) <= 512));
+    }
+    state.song = [{ ...song, id: oversized[0] }, ...many(song).slice(0, 50)];
+    assert.equal((await source.search({ query: 'fixture' })).tracks.length, 49);
+    assert.equal((await source.search({ query: 'fixture' })).more, true);
+    assert.deepEqual((await source.search({ query: 'fixture', offset: 50 })).tracks.map(row => row.id), [id(`${song.id}:49`)]);
+    state.albumList = [{ ...album, id: oversized[0] }, album];
+    state.artist = [{ ...artist, id: oversized[1] }, artist];
+    state.playlists = [{ ...playlist, id: oversized[0] }, playlist];
+    for (const page of ['albums:0', 'newest:0']) assert.equal((await source.browse({ page })).albums.length, 1);
+    assert.equal((await source.browse({ page: 'artists:0' })).artists.length, 1);
+    assert.equal((await source.browse({ page: 'library' })).playlists.length, 1);
+    assert.equal((await source.search({ query: 'fixture', kind: 'playlists' })).playlists.length, 1);
+    state.album = { ...album, song: [{ ...song, id: oversized[0] }, song] };
+    assert.equal((await source.album({ id: id(album.id) })).tracks.length, 1);
+    state.artist = { ...artist, album: [{ ...album, id: oversized[0] }, album] };
+    assert.equal((await source.artist({ id: id(artist.id) })).albums.length, 1);
+    state.song = [{ ...song, artistId: oversized[0], albumId: oversized[1], artists: [{ id: oversized[0], name: 'Preserved name' }] }];
+    const metadata = (await source.search({ query: 'fixture' })).tracks[0];
+    assert.equal(metadata.id, id(song.id));
+    assert.deepEqual(metadata.artists, [{ id: '', name: 'Preserved name' }]);
+    assert.equal(metadata.album.id, '');
+    settings.server = 'not a url';
+    await assert.rejects(source.search({ query: 'fixture' }), /valid server URL/);
+  });
+  await t.test('complete imports reject unrepresentable songs instead of silently omitting them', async () => {
+    reset();
+    for (const raw of ['x'.repeat(480), '曲'.repeat(180)]) {
+      const invalid = { ...song, id: raw };
+      state.playlist = { ...playlist, songCount: 2, entry: [song, invalid] };
+      state.liked = [song, invalid];
+      await assert.rejects(source.playlist({ id: id(playlist.id) }), /invalid item identifier/);
+      await assert.rejects(source.liked(), /invalid item identifier/);
     }
   });
   await t.test('API keys require explicit v1 advertisement and omit username/password', async () => {
